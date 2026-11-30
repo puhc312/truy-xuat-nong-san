@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo truy xuất nguồn gốc nông sản</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.13.4/ethers.umd.min.js"></script>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --text:#1d2433; --muted:#6b7385; --line:#dfe3ea; --ok:#1a7f4b; --bad:#c0392b; --brand:#2d6a4f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,Arial,sans-serif; background:var(--bg); color:var(--text); }
+  header { background:var(--brand); color:#fff; padding:18px 24px; }
+  header h1 { margin:0; font-size:20px; } header p { margin:4px 0 0; opacity:.85; font-size:14px; }
+  main { max-width:980px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  h2 { margin:0 0 10px; font-size:16px; }
+  label { font-size:13px; color:var(--muted); display:block; margin-bottom:4px; }
+  input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font-size:14px; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .btns { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  button { padding:9px 14px; border:0; border-radius:6px; background:var(--brand); color:#fff; font-size:14px; cursor:pointer; }
+  button.danger { background:var(--bad); } button.alt { background:#445; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .timeline { display:grid; gap:10px; }
+  .ms { border-left:4px solid var(--brand); background:#fafbfc; padding:10px 12px; border-radius:0 8px 8px 0; }
+  .ms b { font-size:14px; } .ms small { color:var(--muted); display:block; font-family:Consolas,monospace; word-break:break-all; }
+  .vrow { display:grid; grid-template-columns:130px 1fr 110px; gap:8px; align-items:center; margin-bottom:8px; }
+  .tag { font-size:13px; font-weight:600; } .ok { color:var(--ok); } .bad { color:var(--bad); }
+  #log { background:#10151f; color:#d7e0ee; font-family:Consolas,monospace; font-size:13px; padding:12px; border-radius:8px; min-height:90px; max-height:240px; overflow:auto; white-space:pre-wrap; }
+  .hint { font-size:13px; color:var(--muted); margin:6px 0 0; }
+  @media (max-width:640px){ .row{grid-template-columns:1fr;} .vrow{grid-template-columns:1fr;} }
+</style>
+</head>
+<body>
+<header>
+  <h1>Truy xuất nguồn gốc nông sản trên blockchain</h1>
+  <p>Demo chạy trên mạng Hardhat cục bộ: Thu hoạch → Sơ chế → Vận chuyển → Nhận hàng</p>
+</header>
+<main>
+  <section class="card">
+    <h2>1. Kết nối</h2>
+    <div class="row">
+      <div><label>Địa chỉ contract (lấy từ deploy-local.js)</label><input id="addr" placeholder="0x..."></div>
+      <div><label>Mã lô</label><input id="lot" value="LO001"></div>
+    </div>
+    <div class="btns"><button id="connect">Kết nối</button></div>
+    <p class="hint" id="status">Chưa kết nối. Cần chạy <code>npx hardhat node</code> trước.</p>
+  </section>
+
+  <section class="card">
+    <h2>2. Ghi mốc (mỗi bên là một tài khoản riêng)</h2>
+    <div class="btns">
+      <button class="act" data-i="0">Vườn A: Thu hoạch</button>
+      <button class="act" data-i="1">Nhà máy B: Sơ chế</button>
+      <button class="act" data-i="2">Vận chuyển C: Vận chuyển</button>
+      <button class="act" data-i="3">Cảng D: Nhận hàng</button>
+      <button class="danger" id="outsider">Người ngoài thử ghi (Cảnh 4)</button>
+      <button class="alt" id="skip">Vận chuyển ghi trước (sai thứ tự)</button>
+    </div>
+    <p class="hint">Bấm theo thứ tự 4 nút đầu để chạy Cảnh 1. Hai nút đỏ/xám thử các trường hợp bị chặn.</p>
+  </section>
+
+  <section class="card">
+    <h2>3. Hành trình của lô hàng (Cảnh 1 và Cảnh 2)</h2>
+    <div class="btns" style="margin:0 0 10px"><button id="refresh">Làm mới</button><button class="alt" id="rev">Đảo chiều (truy xuất ngược)</button></div>
+    <div class="timeline" id="timeline"><span class="hint">Chưa có dữ liệu.</span></div>
+  </section>
+
+  <section class="card">
+    <h2>4. Kiểm tra bản sao ngoài chuỗi (Cảnh 3: gian lận)</h2>
+    <p class="hint" style="margin:0 0 10px">Bản sao bên dưới là dữ liệu ngoài chuỗi. Thử sửa nội dung một ô rồi bấm Kiểm tra.</p>
+    <div id="verify"><span class="hint">Cần ghi mốc trước.</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Nhật ký</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+const ABI = [
+  "function recordMilestone(string lotId, uint8 stage, string data)",
+  "function getLot(string lotId) view returns (tuple(uint8 stage,address actor,uint256 timestamp,bytes32 dataHash,bytes32 prevHash,bytes32 hash,string data)[])",
+  "function verifyCopy(string lotId, uint8 stage, string copyData) view returns (bool)"
+];
+const NAMES = ["Thu hoạch","Sơ chế","Vận chuyển","Nhận hàng"];
+const WHO = ["Vườn A","Nhà máy B","Vận chuyển C","Cảng D"];
+const DATA = ["Vuon A, Dak Lak, 500kg ca phe","Nha may B, rang xay, 480kg","Xe tai C, Buon Ma Thuot -> Cat Lai","Cang D, nhan 480kg du"];
+// Thứ tự tài khoản Hardhat: 0 admin, 1 vườn, 2 nhà máy, 3 vận chuyển, 4 cảng, 5 auditor, 6 người ngoài
+const ACC = [1,2,3,4];
+let provider, address, reversed = false, lastLot = [];
+const $ = id => document.getElementById(id);
+const log = m => { const t = new Date().toLocaleTimeString(); $("log").textContent += `[${t}] ${m}\n`; $("log").scrollTop = 1e9; };
+const short = h => h.slice(0,10) + "…" + h.slice(-6);
+
+function errMsg(e){ return e.reason || (e.info && e.info.error && e.info.error.message) || e.shortMessage || e.message; }
+
+async function send(accIndex, stage, data, label) {
+  try {
+    const signer = await provider.getSigner(accIndex);
+    const c = new ethers.Contract(address, ABI, signer);
+    const tx = await c.recordMilestone($("lot").value, stage, data);
+    const r = await tx.wait();
+    log(`OK  ${label} ghi '${NAMES[stage]}' | gas ${r.gasUsed} | tx ${short(tx.hash)}`);
+    await refresh();
+  } catch (e) { log(`BỊ CHẶN  ${label}: ${errMsg(e)}`); }
+}
+
+async function refresh() {
+  const c = new ethers.Contract(address, ABI, provider);
+  lastLot = await c.getLot($("lot").value);
+  render();
+}
+
+function render() {
+  const items = lastLot.map((m,i) => ({m,i}));
+  if (reversed) items.reverse();
+  $("timeline").innerHTML = items.length ? items.map(({m}) => `
+    <div class="ms"><b>${NAMES[Number(m.stage)]}</b> — ${WHO[Number(m.stage)]}
+      <div>${m.data}</div>
+      <small>người xác nhận: ${m.actor}</small>
+      <small>hash: ${short(m.hash)} | hash mốc trước: ${Number(m.stage)===0 ? "0 (mốc đầu)" : short(m.prevHash)}</small>
+    </div>`).join("") : '<span class="hint">Chưa có mốc nào cho lô này.</span>';
+  $("verify").innerHTML = lastLot.length ? lastLot.map((m,i) => `
+    <div class="vrow"><span>${NAMES[i]}</span>
+      <input id="copy${i}" value="${m.data}">
+      <span><button onclick="check(${i})" style="padding:6px 10px">Kiểm tra</button> <span class="tag" id="res${i}"></span></span>
+    </div>`).join("") : '<span class="hint">Cần ghi mốc trước.</span>';
+}
+
+async function check(i) {
+  const c = new ethers.Contract(address, ABI, provider);
+  const ok = await c.verifyCopy($("lot").value, i, $("copy"+i).value);
+  $("res"+i).className = "tag " + (ok ? "ok" : "bad");
+  $("res"+i).textContent = ok ? "Khớp" : "BỊ SỬA";
+  log(`Kiểm tra bản sao mốc '${NAMES[i]}': ${ok ? "khớp với on-chain" : "PHÁT HIỆN SỬA ĐỔI"}`);
+}
+
+$("connect").onclick = async () => {
+  try {
+    address = $("addr").value.trim();
+    if (!ethers.isAddress(address)) throw new Error("Địa chỉ contract không hợp lệ");
+    provider = new ethers.JsonRpcProvider("http://127.0.0.1:8545");
+    const code = await provider.getCode(address);
+    if (code === "0x") throw new Error("Không có contract ở địa chỉ này (mạng đã khởi động lại?). Chạy lại deploy-local.js");
+    $("status").textContent = "Đã kết nối mạng cục bộ. Contract: " + address;
+    log("Kết nối thành công");
+    await refresh();
+  } catch (e) { $("status").textContent = "Lỗi: " + errMsg(e); log("Lỗi kết nối: " + errMsg(e)); }
+};
+document.querySelectorAll(".act").forEach(b => b.onclick = () => {
+  const i = Number(b.dataset.i); if (!provider) return log("Chưa kết nối");
+  send(ACC[i], i, DATA[i], WHO[i]);
+});
+$("outsider").onclick = () => provider ? send(6, 0, "gia mao", "Người ngoài") : log("Chưa kết nối");
+$("skip").onclick = () => provider ? send(ACC[2], 2, DATA[2], "Vận chuyển C") : log("Chưa kết nối");
+$("refresh").onclick = () => provider && refresh();
+$("rev").onclick = () => { reversed = !reversed; render(); };
+</script>
+</body>
+</html>
